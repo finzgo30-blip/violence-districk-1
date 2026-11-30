@@ -618,7 +618,7 @@ State.PlayerESPObj = (function()
 					else
 						U.Card(ch, tag, {
 							adornee = hrp, name = name,
-							nameColor = killer and P.Killer or Color3.fromRGB(240, 240, 248),
+							nameColor = color,
 							status = stText, statusColor = stColor, hook = hooks,
 							dist = S.ShowDist and dist or nil, icon = icon,
 						})
@@ -1862,7 +1862,7 @@ State.SpearObj = (function()
 			local row = box and box:FindFirstChild("NameRow")
 			local lbl = row and row:FindFirstChild("NameText")
 			if lbl then
-				lbl.TextColor3 = on and TARGET_COLOR or Color3.fromRGB(240, 240, 248)
+				lbl.TextColor3 = on and TARGET_COLOR or Color3.fromRGB(57, 255, 20)
 			end
 		end)
 	end
@@ -2071,7 +2071,7 @@ do
 			if stillMarked then
 				setNameColor(m.char, activeColor or Color3.fromRGB(255, 40, 40))
 			else
-				setNameColor(m.char, Color3.fromRGB(240, 240, 248))
+				setNameColor(m.char, Color3.fromRGB(57, 255, 20))
 			end
 		end
 	end
@@ -5350,6 +5350,7 @@ local VD_SkipParryNameToId = {
 	["Abyswalker Slash"]   = "100014992013740",
 }
 
+local KINON_SKIP_PARRY_RANGE = 15 -- Skip Parry hanya aktif kalau killer dalam 15 studs
 local KINON_LungeAnimationIds = {
 	[VD_SkipParryNameToId["Masked Alex Lunge"]] = true,
 	[VD_SkipParryNameToId["Hidden Dash"]] = true,
@@ -6704,10 +6705,33 @@ local function KINON_KillerStunned(model)
 	return false
 end
 
+-- kecepatan killer dari sampling posisi (AssemblyLinearVelocity sering 0 untuk model yang digerakkan CFrame)
+KINON_ParryEngine.VelTrack = setmetatable({}, { __mode = "k" })
+function KINON_ParryEngine.SampleVel(model, root)
+	if not model or not root then return end
+	local now = tick()
+	local e = KINON_ParryEngine.VelTrack[model]
+	if e and now > e.t then
+		local v = (root.Position - e.pos) / (now - e.t)
+		e.vel = e.vel and (e.vel * 0.4 + v * 0.6) or v
+		e.pos, e.t = root.Position, now
+	elseif not e then
+		KINON_ParryEngine.VelTrack[model] = { pos = root.Position, t = now, vel = Vector3.zero }
+	end
+end
+function KINON_ParryEngine.BestVel(model, root)
+	local assembly = root and root.AssemblyLinearVelocity or Vector3.zero
+	local e = KINON_ParryEngine.VelTrack[model]
+	if e and e.vel and tick() - e.t < 0.3 and e.vel.Magnitude > assembly.Magnitude then return e.vel end
+	return assembly
+end
+
 local function KINON_ParryInRange(killerRoot, playerRoot, vel, isLunge, isOptional)
 
 	local lead = 0.18
 	pcall(function() lead = math.clamp(LP:GetNetworkPing() + 0.09, 0.12, 0.35) end)
+	-- semua serangan diprediksi maju; non-lunge pakai lead lebih pendek supaya tidak parry kepagian
+	if not isLunge then lead = lead * 0.6 end
 	local predicted
 	if vel and typeof(vel) == "Vector3" and vel.Magnitude > 4 then
 		local toMe = playerRoot.Position - killerRoot.Position
@@ -6717,12 +6741,12 @@ local function KINON_ParryInRange(killerRoot, playerRoot, vel, isLunge, isOption
 	end
 	if Parry.Enabled then
 		if KINON_InRangeAndFacing(killerRoot, playerRoot, nil, isLunge, isOptional) then return true end
-		if predicted and isLunge and KINON_InRangeAndFacing(killerRoot, playerRoot, predicted, isLunge, isOptional) then return true end
+		if predicted and KINON_InRangeAndFacing(killerRoot, playerRoot, predicted, isLunge, isOptional) then return true end
 		return false
 	end
 	local ok, res = pcall(KINON_InRangeAndFacingV2, killerRoot, playerRoot, nil, vel, isLunge, isOptional)
 	if ok and res == true then return true end
-	if ok and predicted and isLunge then
+	if ok and predicted then
 		local ok2, res2 = pcall(KINON_InRangeAndFacingV2, killerRoot, playerRoot, predicted, vel, isLunge, isOptional)
 		if ok2 and res2 == true then return true end
 	end
@@ -6795,13 +6819,13 @@ local function KINON_HandleAttackTrack(animTrack, model)
 	end
 
 	local optionalAttack = VD_OPTIONAL_ATTACK_ANIMS[animationId]
-	if optionalAttack and VD_SkipParryOptions[animationId] == true then return end
+	local skipFlag = optionalAttack ~= nil and VD_SkipParryOptions[animationId] == true
 	local knownAttack = KINON_KillerAttackIds[animationId] == true
 		or (optionalAttack ~= nil and optionalAttack.Default == true)
 	if not knownAttack then return end
 
 	local function timeLimit(killerRootX)
-		return 0.45
+		return 0.55
 	end
 	local okTime, timePosition = pcall(function() return animTrack.TimePosition or 0 end)
 	if okTime and timePosition > timeLimit(model:FindFirstChild("HumanoidRootPart")) then return end
@@ -6809,9 +6833,11 @@ local function KINON_HandleAttackTrack(animTrack, model)
 	do
 		local playerRoot0 = getRoot()
 		local killerRoot0 = model:FindFirstChild("HumanoidRootPart")
+		if skipFlag and playerRoot0 and killerRoot0 and (killerRoot0.Position - playerRoot0.Position).Magnitude <= KINON_SKIP_PARRY_RANGE then return end
 		if playerRoot0 and killerRoot0 then
-			local pass0 = KINON_ParryInRange(killerRoot0, playerRoot0, killerRoot0.AssemblyLinearVelocity, KINON_LungeAnimationIds[animationId] == true, optionalAttack ~= nil)
-			if pass0 and not KINON_ParryEngine.FakeHitBlockedV2(animTrack, killerRoot0, playerRoot0, killerRoot0.AssemblyLinearVelocity)
+			local vel0 = KINON_ParryEngine.BestVel(model, killerRoot0)
+			local pass0 = KINON_ParryInRange(killerRoot0, playerRoot0, vel0, KINON_LungeAnimationIds[animationId] == true, optionalAttack ~= nil)
+			if pass0 and not KINON_ParryEngine.FakeHitBlockedV2(animTrack, killerRoot0, playerRoot0, vel0)
 				and KINON_TryParry("Instant " .. animationId, killerRoot0, true) then return end
 		end
 	end
@@ -6819,6 +6845,11 @@ local function KINON_HandleAttackTrack(animTrack, model)
 	task.spawn(function()
 		local startTime = tick()
 		local lastPos, lastT, vel
+		do
+			local r0 = model:FindFirstChild("HumanoidRootPart")
+			local v0 = r0 and KINON_ParryEngine.BestVel(model, r0)
+			if v0 and v0.Magnitude > 0.5 then vel = v0 end
+		end
 		local firstPass = true
 		repeat
 			if unloaded or not (Parry.Enabled or ParryV2.Enabled) or not animTrack.IsPlaying then break end
@@ -6836,6 +6867,7 @@ local function KINON_HandleAttackTrack(animTrack, model)
 				end
 				lastPos, lastT = pos, nowT
 			end
+			if skipFlag and playerRoot and killerRoot and (killerRoot.Position - playerRoot.Position).Magnitude <= KINON_SKIP_PARRY_RANGE then break end
 			if playerRoot and killerRoot and KINON_ParryEngine.Gate() then
 				local pass = KINON_ParryInRange(killerRoot, playerRoot, vel, KINON_LungeAnimationIds[animationId] == true, optionalAttack ~= nil)
 				if pass and not KINON_ParryEngine.FakeHitBlockedV2(animTrack, killerRoot, playerRoot, vel) then
@@ -6845,7 +6877,7 @@ local function KINON_HandleAttackTrack(animTrack, model)
 				end
 			end
 			RunService.PreSimulation:Wait()
-		until tick() - startTime >= 0.45
+		until tick() - startTime >= 0.55
 	end)
 end
 
@@ -6913,6 +6945,7 @@ task.spawn(function()
 			for _, model in ipairs(KINON_GetKillerModels()) do
 				pcall(KINON_HookKillerModel, model)
 				local killerRoot = model:FindFirstChild("HumanoidRootPart")
+				pcall(KINON_ParryEngine.SampleVel, model, killerRoot)
 				if playerRoot and killerRoot and (killerRoot.Position - playerRoot.Position).Magnitude <= 100 then
 					if typeof(tool) == "Instance" and tool:IsA("Tool") and tool.Parent ~= LP.Character
 						and tick() - (KINON_ParryEngine.LastEquip or 0) > 0.3 then
@@ -6935,7 +6968,7 @@ task.spawn(function()
 				end
 			end
 			pcall(KINON_ParryEngine.Observe)
-			task.wait(0.04)
+			task.wait(0.02)
 		else
 			task.wait(0.35)
 		end
@@ -13015,28 +13048,39 @@ do
 		end)
 	end
 
+	local holdUntil = 0
 	local function triggerCrouch()
+		-- serangan baru saat masih crouch: perpanjang tahan, jangan diabaikan
+		holdUntil = tick() + CROUCH_HOLD
 		if busy then return end
 		busy = true
+		-- jalur tercepat dulu: remote server + tombol crouch, baru sisanya
+		setCrouchServer(true)
+		clickCrouchButton()
+		local char = LP.Character
+		if char then
+			pcall(function() char:SetAttribute("Crouching", true) end)
+			pcall(function() ReplicatedStorage.Remotes.Chase.Runevent:FireServer(char, false) end)
+			local humanoid = char:FindFirstChildOfClass("Humanoid")
+			if humanoid then pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Landed) end) end
+		end
 		task.spawn(function()
-			local startT = tick()
-			local char = LP.Character
-			if char then
-				local humanoid = char:FindFirstChildOfClass("Humanoid")
-				pcall(function() char:SetAttribute("Crouching", true) end)
-				setCrouchServer(true)
-				pcall(function() ReplicatedStorage.Remotes.Chase.Runevent:FireServer(char, false) end)
-				if humanoid then pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Landed) end) end
-				clickCrouchButton()
-				while tick() - startT < CROUCH_HOLD and not unloaded do
+			local lastSend = tick()
+			while tick() < holdUntil and not unloaded do
+				task.wait()
+				if tick() - lastSend >= 0.1 then
+					lastSend = tick()
 					setCrouchServer(true)
-					task.wait(0.1)
 				end
-				pcall(function() char:SetAttribute("Crouching", false) end)
-				setCrouchServer(false)
-				if humanoid then pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Landed) end) end
-				clickCrouchButton()
 			end
+			local c2 = LP.Character
+			if c2 then
+				pcall(function() c2:SetAttribute("Crouching", false) end)
+				local h2 = c2:FindFirstChildOfClass("Humanoid")
+				if h2 then pcall(function() h2:ChangeState(Enum.HumanoidStateType.Landed) end) end
+			end
+			setCrouchServer(false)
+			clickCrouchButton()
 			busy = false
 		end)
 	end
@@ -13060,7 +13104,14 @@ do
 			local myRoot = myChar:FindFirstChild("HumanoidRootPart")
 			local killerRoot = killerChar and killerChar:FindFirstChild("HumanoidRootPart")
 			if not (myRoot and killerRoot) then return end
-			if (myRoot.Position - killerRoot.Position).Magnitude > math.clamp(tonumber(State.Utilities.AbyssDodgeRange) or 40, 10, 70) then return end
+			-- jarak dikurangi laju mendekat killer (lunge) supaya tidak telat bereaksi
+			local dist = (myRoot.Position - killerRoot.Position).Magnitude
+			local closing = 0
+			pcall(function()
+				local toMe = myRoot.Position - killerRoot.Position
+				if toMe.Magnitude > 0.1 then closing = math.max(0, killerRoot.AssemblyLinearVelocity:Dot(toMe.Unit)) end
+			end)
+			if dist - closing * 0.3 > math.clamp(tonumber(State.Utilities.AbyssDodgeRange) or 40, 10, 70) then return end
 			local okReady, ready = pcall(KINON_ParryEngine.ParryReady)
 			if okReady and ready then return end
 			triggerCrouch()
