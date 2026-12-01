@@ -559,8 +559,8 @@ State.PlayerESPObj = (function()
 							hl.Name = hlName; hl.Parent = ch
 						end
 						hl.FillColor = color; hl.OutlineColor = color
-						hl.FillTransparency = S.HLFill and 0.55 or 1
-						hl.OutlineTransparency = S.HLOutline and 0 or 1
+						hl.FillTransparency = S.HLFill and 0.7 or 1
+						hl.OutlineTransparency = (S.HLOutline or S.HLFill) and 0 or 1
 					else
 						local hl = ch:FindFirstChild(hlName)
 						if hl then hl:Destroy() end
@@ -681,7 +681,7 @@ State.WorldESPObj = (function()
 	local DEFAULT_CFG = {
 		Enabled = false,
 		Generator = false, Pallet = false, Window = false,
-		Hook = false, Gate = false, SCP = false, Pumpkin = false,
+		Hook = false, Gate = false, SCP = false,
 		BearTrap = false, BearTrapDistance = false, BearTrapNoText = false,
 		GeneratorName = false,
 		HLFill = true, HLOutline = true,
@@ -757,6 +757,34 @@ State.WorldESPObj = (function()
 		}
 		self._lastScan = 0
 		self._tickThread = nil
+
+		-- Bear trap: pelacakan event-driven (langsung muncul, tidak menunggu scan 40 detik,
+		-- dan mencakup seluruh workspace, bukan hanya folder Map)
+		self.Traps = {}
+		local function addTrap(d)
+			if not d or (d.Name ~= "BearTrap" and not CollectionService:HasTag(d, "BearTrap")) then return end
+			local p = d.Parent
+			while p and p ~= workspace do
+				if self.Traps[p] then return end
+				p = p.Parent
+			end
+			self.Traps[d] = true
+		end
+		pcall(function()
+			for _, d in ipairs(CollectionService:GetTagged("BearTrap")) do pcall(addTrap, d) end
+		end)
+		track(CollectionService:GetInstanceAddedSignal("BearTrap"):Connect(function(d) pcall(addTrap, d) end))
+		track(workspace.DescendantAdded:Connect(function(d)
+			if d.Name == "BearTrap" then pcall(addTrap, d) end
+		end))
+		task.spawn(function()
+			local ok, all = pcall(function() return workspace:GetDescendants() end)
+			if not ok then return end
+			for i, d in ipairs(all) do
+				if i % 500 == 0 then task.wait() end
+				if d.Name == "BearTrap" then pcall(addTrap, d) end
+			end
+		end)
 
 		track(workspace.ChildAdded:Connect(function(ch)
 			if ch.Name == "Map" then
@@ -910,8 +938,8 @@ State.WorldESPObj = (function()
 				if adornee then hl.Adornee = obj end
 				hl.FillColor = color
 				hl.OutlineColor = color
-				hl.FillTransparency = S.HLFill and 0.55 or 1
-				hl.OutlineTransparency = S.HLOutline and 0 or 1
+				hl.FillTransparency = S.HLFill and 0.7 or 1
+				hl.OutlineTransparency = (S.HLOutline or S.HLFill) and 0 or 1
 			end
 		end
 	end
@@ -946,8 +974,8 @@ State.WorldESPObj = (function()
 				end
 				hl.FillColor = col
 				hl.OutlineColor = col
-				hl.FillTransparency = S.HLFill and 0.55 or 1
-				hl.OutlineTransparency = S.HLOutline and 0 or 1
+				hl.FillTransparency = S.HLFill and 0.7 or 1
+				hl.OutlineTransparency = (S.HLOutline or S.HLFill) and 0 or 1
 
 				if S.GeneratorName then
 					billboard(model, "GE_Text", {
@@ -986,7 +1014,7 @@ State.WorldESPObj = (function()
 					ad.Adornee = base
 					ad.Size = base.Size
 					ad.Color3 = P.Window
-					ad.Transparency = S.HLFill and 0.55 or (S.HLOutline and 0.1 or 1)
+					ad.Transparency = S.HLFill and 0.7 or (S.HLOutline and 0.1 or 1)
 				end
 			end
 		end
@@ -1018,8 +1046,8 @@ State.WorldESPObj = (function()
 					end
 					hl.FillColor = P.SCP
 					hl.OutlineColor = P.SCP
-					hl.FillTransparency = S.HLFill and 0.55 or 1
-					hl.OutlineTransparency = S.HLOutline and 0 or 1
+					hl.FillTransparency = S.HLFill and 0.7 or 1
+					hl.OutlineTransparency = (S.HLOutline or S.HLFill) and 0 or 1
 				else
 					local e = scp:FindFirstChild("SCPEH")
 					if e then e:Destroy() end
@@ -1029,33 +1057,19 @@ State.WorldESPObj = (function()
 	end
 
 	function Class:_updatePumpkins()
-		if not self.Settings.Pumpkin then
-			self:_clearOne("Pumpkins")
-			return
-		end
-		local color = self.Palette.Pumpkin
-		for _, pumpkin in ipairs(self.Cache.Pumpkins) do
-			if pumpkin and pumpkin.Parent then
-				local hl = pumpkin:FindFirstChild("PumpkinEH")
-				if not hl then
-					hl = Instance.new("Highlight")
-					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-					hl.Name = "PumpkinEH"
-					hl.Adornee = pumpkin
-					hl.Parent = pumpkin
-				end
-				hl.FillColor = color
-				hl.OutlineColor = color
-				hl.FillTransparency = self.Settings.HLFill and 0.55 or 1
-				hl.OutlineTransparency = self.Settings.HLOutline and 0 or 1
-				local oldText = pumpkin:FindFirstChild("Pumpkin_Text")
-				if oldText then oldText:Destroy() end
-			end
-		end
+		-- Pumpkin ESP dihapus: hanya bersihkan sisa highlight lama
+		self:_clearOne("Pumpkins")
 	end
 
 	function Class:_updateBearTraps()
 		local S, P = self.Settings, self.Palette
+		do
+			local list = {}
+			for obj in pairs(self.Traps or {}) do
+				if obj.Parent then list[#list + 1] = obj else self.Traps[obj] = nil end
+			end
+			self.Cache.BearTraps = list
+		end
 		if not S.BearTrap then
 			self:_clearOne("BearTraps")
 			return
@@ -1074,8 +1088,8 @@ State.WorldESPObj = (function()
 					end
 					hl.FillColor = P.BearTrap
 					hl.OutlineColor = P.BearTrap
-					hl.FillTransparency = S.HLFill and 0.55 or 1
-					hl.OutlineTransparency = S.HLOutline and 0 or 1
+					hl.FillTransparency = S.HLFill and 0.7 or 1
+					hl.OutlineTransparency = (S.HLOutline or S.HLFill) and 0 or 1
 				elseif hl then
 					hl:Destroy()
 				end
@@ -2894,6 +2908,21 @@ State.SilentObj = (function()
 		return nil
 	end
 
+	local function isCarrying(ch)
+		if not ch then return false end
+		if ch:GetAttribute("IsCarrying") == true or ch:GetAttribute("Carrying") == true then return true end
+		local root = ch:FindFirstChild("HumanoidRootPart")
+		if not root then return false end
+		for _, p in ipairs(Players:GetPlayers()) do
+			local sc = p.Character
+			if sc and sc ~= ch and sc:GetAttribute("IsCarried") == true then
+				local sr = sc:FindFirstChild("HumanoidRootPart")
+				if sr and (sr.Position - root.Position).Magnitude <= 14 then return true end
+			end
+		end
+		return false
+	end
+
 	local function targetPart(ch)
 		local pick = T.AimPart
 		if pick == "Head" then
@@ -2964,7 +2993,7 @@ State.SilentObj = (function()
 	end
 
 	track(RunService.Heartbeat:Connect(function()
-		if unloaded or not (T.Enabled and not T.SmartPredict and T.Predict) then return end
+		if unloaded or not (T.Enabled and T.Predict) then return end
 		local kc = killerChar()
 		local part = kc and targetPart(kc)
 		if part then record(part, os.clock()) end
@@ -2995,9 +3024,74 @@ State.SilentObj = (function()
 		return limitVel(base)
 	end
 
+	-- Predict gaya Silent Spear: kecepatan sudah dihaluskan + kompensasi latency + pengali lead
+	local VEL_CAP_S = 32
+	local lastFastVel = setmetatable({}, { __mode = "k" })
+	local function spearAim(part, from)
+		local pos = part.Position
+		local ch = part.Parent
+		local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not hrp then return pos end
+		local hum = ch:FindFirstChildOfClass("Humanoid")
+		local live = hrp.AssemblyLinearVelocity or Vector3.zero
+		local liveF = Vector3.new(live.X, 0, live.Z)
+		local vel = liveF
+		local obs = observedVel(part)
+		if obs then
+			local of = Vector3.new(obs.X, 0, obs.Z)
+			if of.Magnitude > 3 and of.Magnitude < 120 then
+				if liveF.Magnitude < 1.5 or of:Dot(liveF) < 0 then vel = of
+				else vel = liveF:Lerp(of, 0.5) end
+			end
+		end
+		local nowS = os.clock()
+		if vel.Magnitude < 2.5 then
+			-- baru berhenti: posisi yang terlihat masih "mengejar" titik berhenti sebenarnya di server,
+			-- jadi sisa gerakannya tetap diprediksi sebentar (memudar), bukan langsung diam
+			local lf = lastFastVel[part]
+			if lf then
+				local okp, pg = pcall(function() return LP:GetNetworkPing() end)
+				local halfp = (okp and type(pg) == "number" and pg > 0) and math.clamp(pg * 0.5, 0, 0.25) or 0.035
+				local D = halfp + 0.1
+				local since = nowS - lf.t
+				if since < D then
+					local rem = lf.v * (D - since)
+					if rem.Magnitude > 12 then rem = rem.Unit * 12 end
+					return pos + rem
+				end
+			end
+			return pos
+		end
+		if vel.Magnitude > VEL_CAP_S then vel = vel.Unit * VEL_CAP_S end
+		lastFastVel[part] = { v = vel, t = nowS }
+		local dist = (pos - from).Magnitude
+		if dist < 4 then return pos end
+		local farFactor = math.clamp((dist - 40) / 120, 0, 1)
+		local ok, ping = pcall(function() return LP:GetNetworkPing() end)
+		local half = (ok and type(ping) == "number" and ping > 0) and math.clamp(ping * 0.5, 0, 0.25) or 0.035
+		local latency = half + 0.03 + 0.06 * math.clamp((dist - 40) / 160, 0, 1)
+		local leadMul = (1.4 - 0.55 * farFactor) * math.clamp((tonumber(T.LeadScale) or 100) / 100, 0.5, 2.5)
+		local speed = 800
+		local t = dist / speed
+		local off = Vector3.zero
+		for _ = 1, 3 do
+			off = vel * ((t + latency) * leadMul)
+			t = ((pos + off) - from).Magnitude / speed
+		end
+		local maxLead = math.clamp(dist * (0.6 - 0.25 * farFactor), 3, 45 - 17 * farFactor)
+		if off.Magnitude > maxLead then off = off.Unit * maxLead end
+		return pos + off
+	end
+
 	local lastMoveAt = setmetatable({}, { __mode = "k" })
 	local function aimPoint(part, from)
 		local pos = part.Position
+		if T.Predict then
+			local okp, res = pcall(spearAim, part, from)
+			if okp and typeof(res) == "Vector3" then return res end
+			return pos
+		end
+		if true then return pos end
 		if T.SmartPredict then
 			if not T.Predict then return pos end
 			local ch = part.Parent
@@ -3717,7 +3811,7 @@ State.SilentChain = (function()
 	}
 
 	local function log(msg)
-		if S.Debug then print("[" .. HUB_NAME .. "] Silent Chain: " .. tostring(msg)) end
+		-- output dimatikan total (tidak ada print / warn dari Silent Chain)
 	end
 
 	local HISTORY_WINDOW = 0.15
@@ -3890,10 +3984,6 @@ State.SilentChain = (function()
 		if dist < 0.001 then return false end
 		local dir = dirVec.Unit
 
-		if S.Debug then
-			log(string.format("dist=%.1f lead=%.1f speed=%d mult=%.2f offset=%.1f",
-				dist, lead, S.Speed, S.PredMultiplier, S.AimHeightOffset))
-		end
 
 		if typeof(args[1]) == "Vector3" then
 			args[1] = dir
@@ -10610,9 +10700,6 @@ do
 	addCheckbox(card, "Target Highlight", "eye",
 		function() return s.Highlight end,
 		function(v) s.Highlight = v end)
-	addCheckbox(card, "Debug Log", "bug",
-		function() return s.Debug end,
-		function(v) s.Debug = v end)
 	addSlider(card, "Chain Range", "ruler", 10, 50,
 		function() return math.clamp(math.floor(tonumber(s.Range) or 50), 10, 50) end,
 		function(v) s.Range = v; sync() end)
@@ -12171,7 +12258,7 @@ end)()
 	local function opt(label, icn, field, colorKey)
 		addCheckbox(card, label, icn,
 			function() return s[field] end,
-			function(v) s[field] = v; if field == "HLFill" then s.HLOutline = v end; fire("ESPPlayer") end,
+			function(v) s[field] = v; fire("ESPPlayer") end,
 			colorKey and function() return esp.Palette[colorKey] end or nil,
 			colorKey and function(c) esp:SetColor(colorKey, c) end or nil)
 	end
@@ -12182,6 +12269,7 @@ end)()
 	opt("Show Status",    "heart-pulse",    "ShowStatus")
 	opt("Show Item",      "package",        "ShowItem")
 	opt("Highlight ESP",  "sparkles",       "HLFill")
+	opt("Outline ESP",    "square",     "HLOutline")
 	opt("Hook Counter",   "link",           "HookCounter")
 	opt("Killer Warning", "triangle-alert", "KillerWarn")
 	addCheckbox(card, "Stun Indicator", "zap",
@@ -12228,7 +12316,7 @@ do
 	local function opt(label, icn, field, colorKey)
 		addCheckbox(card, label, icn,
 			function() return s[field] end,
-			function(v) s[field] = v; if field == "HLFill" then s.HLOutline = v end; fire("ESPWorld") end,
+			function(v) s[field] = v; fire("ESPWorld") end,
 			colorKey and function() return esp.Palette[colorKey] end or nil,
 			colorKey and function(c) esp:SetColor(colorKey, c) end or nil)
 	end
@@ -12240,10 +12328,10 @@ do
 	opt("Gate",            "door-open",  "Gate", "Gate")
 	opt("SCP",             "ghost",      "SCP", "SCP")
 	opt("SCP Slow Only",   "gauge",      "SCPOnlySlow")
-	opt("Pumpkin",         "candy",      "Pumpkin", "Pumpkin")
 	opt("Bear Trap",       "bomb",       "BearTrap", "BearTrap")
 	opt("Hide Trap Text",  "eye-off",    "BearTrapNoText")
 	opt("Highlight ESP",   "sparkles",   "HLFill")
+	opt("Outline ESP",    "square",     "HLOutline")
 end
 
 State.Utilities = {
@@ -12704,7 +12792,8 @@ do
 			if plr ~= LP and isSurvivor(plr) and plr.Character then
 				local hum = plr.Character:FindFirstChildOfClass("Humanoid")
 				local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-				if hum and hrp and hum.Health > 30 and not hooked(plr.Character) then
+				if hum and hrp and hum.Health > 30 and not hooked(plr.Character)
+					and plr.Character:GetAttribute("IsCarried") ~= true and plr.Character:GetAttribute("Knocked") ~= true then
 					local d = (hrp.Position - root.Position).Magnitude
 					if d <= bestDist then best, bestDist = hrp, d end
 				end
@@ -12719,7 +12808,39 @@ do
 		local hum = ch:FindFirstChildOfClass("Humanoid")
 		local root = myRoot()
 		if not hum or not root or hum.Health <= 30 or hooked(ch) then return false end
+		if ch:GetAttribute("IsCarried") == true or ch:GetAttribute("Knocked") == true then return false end
 		return (part.Position - root.Position).Magnitude <= radius
+	end
+
+	-- kamera tidak dikunci saat: bawa survivor, sedang break (atribut isbreak), kamera bukan Custom
+	-- (cutscene / akhir game), atau karakter mati.
+	local function isBreaking(inst)
+		if not inst then return false end
+		local ok, attrs = pcall(function() return inst:GetAttributes() end)
+		if not ok or type(attrs) ~= "table" then return false end
+		for k, v in pairs(attrs) do
+			local n = string.lower(tostring(k))
+			if (n == "isbreak" or n == "isbreaking") and v then return true end
+		end
+		return false
+	end
+
+	local function lockBlocked(cam)
+		if cam.CameraType ~= Enum.CameraType.Custom then return true end
+		local mc = LP.Character
+		local root = mc and mc:FindFirstChild("HumanoidRootPart")
+		local hum = mc and mc:FindFirstChildOfClass("Humanoid")
+		if not root or not hum or hum.Health <= 0 then return true end
+		if mc:GetAttribute("IsCarrying") == true or mc:GetAttribute("Carrying") == true then return true end
+		if isBreaking(mc) or isBreaking(LP) then return true end
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local ch = plr ~= LP and plr.Character
+			if ch and ch:GetAttribute("IsCarried") == true then
+				local hrp = ch:FindFirstChild("HumanoidRootPart")
+				if hrp and (hrp.Position - root.Position).Magnitude <= 25 then return true end
+			end
+		end
+		return false
 	end
 
 	local function hookDashChar(char)
@@ -12760,7 +12881,7 @@ do
 	local function attackHeld()
 		if attackInput then
 			local st = attackInput.UserInputState
-			if st == Enum.UserInputState.End or st == Enum.UserInputState.Cancel or os.clock() - attackAt > 8 then
+			if st == Enum.UserInputState.End or st == Enum.UserInputState.Cancel or os.clock() - attackAt > 0.9 then
 				attackInput = nil
 			else
 				return true
@@ -12773,7 +12894,8 @@ do
 		if unloaded then return end
 		local cam = workspace.CurrentCamera
 		if not cam then return end
-		if flags.dash and dashActive and State.IsKillerNow() then
+		local blocked = lockBlocked(cam)
+		if flags.dash and dashActive and not blocked and State.IsKillerNow() then
 			local radius = tonumber(U.DashRadius) or 50
 			if not targetValid(dashTarget, radius * 1.3) then dashTarget = closestWithin(radius) end
 			if dashTarget then cam.CFrame = CFrame.new(cam.CFrame.Position, dashTarget.Position) end
@@ -12786,7 +12908,7 @@ do
 			U.SpearUntil = os.clock() + 0.4
 		end
 		local spearBlock = os.clock() < (U.SpearUntil or 0)
-		if flags.aim and not spearBlock and State.IsKillerNow() and attackHeld() then
+		if flags.aim and not spearBlock and not blocked and State.IsKillerNow() and attackHeld() then
 			local radius = tonumber(U.AimRadius) or 50
 			if not targetValid(aimTarget, radius * 1.3) then aimTarget = closestWithin(radius) end
 			if aimTarget then cam.CFrame = CFrame.new(cam.CFrame.Position, aimTarget.Position) end
@@ -12878,7 +13000,7 @@ do
 			local msg = table.concat({ ... }, " ")
 			if msg == lastDbg then return end
 			lastDbg = msg
-			print("[FastBreak] " .. msg)
+			-- (debug print dimatikan)
 		end
 
 		local function isPalletAction(actionStr)
